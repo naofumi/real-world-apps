@@ -1,0 +1,58 @@
+name: Dependabot auto-merge
+
+# Every Dependabot pull request, including major updates, is armed for GitHub
+# native auto-merge. GitHub merges it once the required checks pass.
+#
+# Protect main allows only merge commits, so this passes --merge. Squash is
+# rejected by that ruleset.
+#
+# When several Dependabot pull requests are open, merging one moves main and
+# leaves the others behind. The push job merges main into those that are still
+# open so their checks run on the new base, then re-arms auto-merge.
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  enable-auto-merge:
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout the workflow from the base branch
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: .github/scripts/dependabot-auto-merge.sh enable "${{ github.event.pull_request.number }}"
+
+  update-dependabot-prs:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: dependabot-auto-merge-refresh
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Update pull requests left behind main and enable auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: .github/scripts/dependabot-auto-merge.sh refresh
