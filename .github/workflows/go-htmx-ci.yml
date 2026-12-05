@@ -7,7 +7,6 @@ on:
     paths:
       - "apps/go-htmx/**"
       - ".github/workflows/go-htmx-ci.yml"
-  workflow_dispatch:
 
 defaults:
   run:

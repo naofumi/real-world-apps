@@ -6,16 +6,18 @@
 #   dependabot-auto-merge.sh enable PR_NUMBER
 #   dependabot-auto-merge.sh refresh
 #
-# refresh runs after main moves. It merges main into open Dependabot pull
-# requests that are behind, then starts the CI workflows on that new head.
-# A push made with GITHUB_TOKEN does not start pull_request workflows, so the
-# required checks would never attach to the updated commit. workflow_dispatch
-# does run when the caller is GITHUB_TOKEN, and those check runs are recorded
-# on the branch tip.
+# Classic branch protection requires the CI job names. GitHub only counts a
+# workflow job toward those checks when the run's event is push, pull_request,
+# pull_request_review, pull_request_target, deployment, or deployment_status.
+# A workflow_dispatch run can pass on the head and still leave the pull request
+# at "Expected". A push made with GITHUB_TOKEN does not start those workflows
+# (a synchronize run is held for approval), and the extra commit makes
+# Dependabot stop rebasing the branch.
 #
-# Conflicting pull requests are left untouched. Dependabot rebases those
-# itself, which pushes as dependabot[bot] and starts CI normally. A git merge
-# cannot regenerate a lockfile and would stop Dependabot from rebasing.
+# When a Dependabot pull request is behind main, refresh closes and reopens it.
+# Dependabot rebases on reopen, and that push is from dependabot[bot], so the
+# new pull_request checks are the ones branch protection accepts. Conflicts are
+# left alone: Dependabot already rebases those after a push to the target branch.
 
 set -euo pipefail
 
@@ -23,12 +25,6 @@ if [ -z "${REPO:-}" ]; then
   echo "REPO is required" >&2
   exit 1
 fi
-
-ci_workflows=(
-  rails-erb-ci.yml
-  polyglot-ci.yml
-  go-htmx-ci.yml
-)
 
 enable_auto_merge() {
   local number="$1"
@@ -47,109 +43,53 @@ enable_auto_merge() {
   fi
 
   state=$(gh pr view "$number" --repo "$REPO" --json state --jq '.state')
-  if [ "$state" = "MERGED" ]; then
-    echo "#$number is already merged"
+  if [ "$state" = "MERGED" ] || [ "$state" = "CLOSED" ]; then
+    echo "#$number is $state"
     return 0
   fi
 
   return 1
 }
 
-dispatch_ci() {
-  local ref="$1"
-  local workflow output attempt
-
-  for workflow in "${ci_workflows[@]}"; do
-    attempt=1
-    while true; do
-      if output=$(gh workflow run "$workflow" --repo "$REPO" --ref "$ref" 2>&1); then
-        echo "Dispatched $workflow on $ref"
-        if [ -n "$output" ]; then
-          printf '%s\n' "$output"
-        fi
-        break
-      fi
-      printf '%s\n' "$output" >&2
-      if [ "$attempt" -ge 12 ]; then
-        echo "Could not dispatch $workflow on $ref" >&2
-        return 1
-      fi
-      attempt=$((attempt + 1))
-      sleep 5
-    done
-  done
-}
-
-# Merge main into a behind pull request and start CI on the new head.
-# Returns 0 when the branch is current, the update was refused, or CI was dispatched.
-# Returns 1 when the branch moved but CI could not be started. Auto-merge must
-# not be armed in that case: the new head would have no required checks.
-update_if_behind() {
+# Dependabot checks for changes, and rebases, when its pull request is reopened.
+# Closing and reopening does not add a commit, so Dependabot keeps ownership.
+ask_dependabot_to_rebase() {
   local number="$1"
   local sha="$2"
-  local ref="$3"
-  local behind output new_sha attempt
+  local marker="dependabot-auto-merge: rebase head ${sha}"
 
-  behind=$(gh api --jq '.behind_by' "repos/${REPO}/compare/main...${sha}")
-  if [ "$behind" -eq 0 ]; then
-    echo "#$number is current with main"
+  if gh api "repos/${REPO}/issues/${number}/comments" --paginate --jq '.[].body' | grep -F "$marker" >/dev/null; then
+    echo "#$number already asked Dependabot to rebase head ${sha}"
     return 0
   fi
 
-  echo "#$number is ${behind} commit(s) behind main; merging main into the pull request branch"
-  if ! output=$(gh pr update-branch "$number" --repo "$REPO" 2>&1); then
-    printf '%s\n' "$output" >&2
-    if printf '%s\n' "$output" | grep -Eqi 'not behind|no new commits|already up.to.date'; then
-      return 0
-    fi
-    # "Always suggest updating pull request branches" is off. The API still
-    # accepts the call when protection requires an up-to-date head. Otherwise
-    # GitHub rejects it, and auto-merge can proceed for a pull request that is
-    # allowed to merge while behind, using the checks already on its head.
-    echo "Could not update #$number; continuing so auto-merge can still be enabled"
-    return 0
-  fi
-  printf '%s\n' "$output"
-
-  new_sha=$sha
-  attempt=1
-  while [ "$attempt" -le 12 ]; do
-    new_sha=$(gh pr view "$number" --repo "$REPO" --json headRefOid --jq '.headRefOid')
-    if [ "$new_sha" != "$sha" ]; then
-      break
-    fi
-    attempt=$((attempt + 1))
-    sleep 5
-  done
-  if [ "$new_sha" = "$sha" ]; then
-    echo "Update of #$number was accepted but the head did not move" >&2
-    return 1
-  fi
-
-  echo "#$number head is now $new_sha; starting CI"
-  dispatch_ci "$ref"
+  echo "#$number is behind main; reopening so Dependabot rebases"
+  gh pr close "$number" --repo "$REPO" --comment "Closing for a moment so Dependabot rebases onto main. ${marker}"
+  gh pr reopen "$number" --repo "$REPO" --comment "Reopened for a Dependabot rebase. ${marker}"
 }
 
 refresh_open_pull_requests() {
-  local failed=0 found=0 number sha draft status ref
+  local failed=0 found=0 number sha draft status behind
 
-  while IFS=' ' read -r number sha draft status ref; do
+  while IFS=' ' read -r number sha draft status; do
     [ -z "${number:-}" ] && continue
     found=1
     if [ "$draft" = "true" ]; then
       echo "Skipping draft #$number"
       continue
     fi
+
+    behind=$(gh api --jq '.behind_by' "repos/${REPO}/compare/main...${sha}")
     if [ "$status" = "DIRTY" ]; then
-      echo "#$number conflicts with main; leaving the rebase to Dependabot"
-      # Dependabot's rebase pushes as dependabot[bot], which starts CI.
-      # Arm auto-merge when GitHub allows it. A conflict can reject the call;
-      # the rebase then fires pull_request_target, which tries again.
-      enable_auto_merge "$number" || echo "Auto-merge stays off for conflicting #$number until it is rebased"
-      continue
+      echo "#$number conflicts with main; Dependabot rebases conflicted pull requests itself"
+    elif [ "$behind" -gt 0 ]; then
+      ask_dependabot_to_rebase "$number" "$sha" || failed=1
+    else
+      echo "#$number is current with main"
     fi
-    if ! update_if_behind "$number" "$sha" "$ref"; then
-      failed=1
+
+    if [ "$status" = "DIRTY" ]; then
+      enable_auto_merge "$number" || echo "Auto-merge stays off for conflicting #$number until Dependabot rebases"
       continue
     fi
     enable_auto_merge "$number" || failed=1
@@ -160,8 +100,8 @@ refresh_open_pull_requests() {
       --state open \
       --author "app/dependabot" \
       --limit 100 \
-      --json number,headRefOid,isDraft,mergeStateStatus,headRefName \
-      --jq '.[] | "\(.number) \(.headRefOid) \(.isDraft) \(.mergeStateStatus) \(.headRefName)"'
+      --json number,headRefOid,isDraft,mergeStateStatus \
+      --jq '.[] | "\(.number) \(.headRefOid) \(.isDraft) \(.mergeStateStatus)"'
   )
 
   if [ "$found" -eq 0 ]; then

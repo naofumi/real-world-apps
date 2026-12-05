@@ -7,11 +7,11 @@ name: Dependabot auto-merge
 # rejected by that ruleset.
 #
 # When several Dependabot pull requests are open, merging one moves main and
-# leaves the others behind. The push job merges main into those that are still
-# open. That push is made with GITHUB_TOKEN, which does not start the
-# pull_request workflows, so the job then dispatches Rails, polyglot, and
-# go-htmx CI on the updated branch. Those runs attach the required checks to
-# the new head. Auto-merge is armed after that dispatch.
+# leaves the others behind. Branch protection only counts checks from
+# pull_request (and a few other events), so this job does not push to those
+# branches and does not dispatch workflows. It closes and reopens a behind
+# pull request, which is when Dependabot rebases. That rebase is a
+# pull_request run from dependabot[bot], and then auto-merge is armed.
 
 on:
   pull_request_target:
@@ -47,10 +47,6 @@ jobs:
   update-dependabot-prs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      actions: write
     concurrency:
       group: dependabot-auto-merge-refresh
       cancel-in-progress: false
