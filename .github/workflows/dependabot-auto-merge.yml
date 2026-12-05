@@ -1,22 +1,18 @@
 name: Dependabot auto-merge
 
-# Every Dependabot pull request, including major updates, is armed for GitHub
-# native auto-merge. GitHub merges it once the required checks pass.
+# Arm GitHub native auto-merge on open Dependabot pull requests, including
+# majors. Protect main allows only merge commits, so this uses --merge.
 #
-# Protect main allows only merge commits, so this passes --merge. Squash is
-# rejected by that ruleset.
+# This runs on push and workflow_dispatch, not pull_request_target. On a
+# public repository GitHub blocks pull_request_target unless an Actions
+# policy allows it, and those runs failed at startup.
 #
-# When several Dependabot pull requests are open, merging one moves main and
-# leaves the others behind. Branch protection only counts checks from
-# pull_request (and a few other events), so this job does not push to those
-# branches and does not dispatch workflows. It closes and reopens a behind
-# pull request, which is when Dependabot rebases. That rebase is a
-# pull_request run from dependabot[bot], and then auto-merge is armed.
+# Behind pull requests are updated only when DEPENDABOT_UPDATE_TOKEN is set.
+# That token must be a fine-grained PAT or a GitHub App token with contents
+# and pull-request write, stored as an Actions secret. A GITHUB_TOKEN push
+# does not start pull_request CI, so it cannot satisfy the required checks.
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -26,37 +22,19 @@ permissions:
   pull-requests: write
 
 jobs:
-  enable-auto-merge:
-    if: github.event_name == 'pull_request_target' && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.draft == false
+  dependabot:
     runs-on: ubuntu-latest
     concurrency:
-      group: dependabot-auto-merge-${{ github.event.pull_request.number }}
-      cancel-in-progress: false
-    steps:
-      - name: Checkout the workflow from the base branch
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.base.sha }}
-      - name: Enable auto-merge
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: .github/scripts/dependabot-auto-merge.sh enable "${{ github.event.pull_request.number }}"
-
-  update-dependabot-prs:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    concurrency:
-      group: dependabot-auto-merge-refresh
+      group: dependabot-auto-merge
       cancel-in-progress: false
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Update pull requests left behind main and enable auto-merge
+      - name: Arm auto-merge
         env:
           GH_TOKEN: ${{ github.token }}
+          UPDATE_TOKEN: ${{ secrets.DEPENDABOT_UPDATE_TOKEN }}
           REPO: ${{ github.repository }}
         run: .github/scripts/dependabot-auto-merge.sh refresh

@@ -1,23 +1,13 @@
 #!/usr/bin/env bash
-# Enable GitHub native auto-merge for Dependabot, including major updates.
-# Merge commits only: the Protect main ruleset allows merge, not squash or rebase.
+# Arm native auto-merge for every open Dependabot pull request.
+# Merge commits only: the Protect main ruleset allows merge, not squash.
 #
-# Usage:
-#   dependabot-auto-merge.sh enable PR_NUMBER
-#   dependabot-auto-merge.sh refresh
+# Usage: dependabot-auto-merge.sh refresh
 #
-# Classic branch protection requires the CI job names. GitHub only counts a
-# workflow job toward those checks when the run's event is push, pull_request,
-# pull_request_review, pull_request_target, deployment, or deployment_status.
-# A workflow_dispatch run can pass on the head and still leave the pull request
-# at "Expected". A push made with GITHUB_TOKEN does not start those workflows
-# (a synchronize run is held for approval), and the extra commit makes
-# Dependabot stop rebasing the branch.
-#
-# When a Dependabot pull request is behind main, refresh closes and reopens it.
-# Dependabot rebases on reopen, and that push is from dependabot[bot], so the
-# new pull_request checks are the ones branch protection accepts. Conflicts are
-# left alone: Dependabot already rebases those after a push to the target branch.
+# GH_TOKEN is the workflow token and is used only to enable auto-merge.
+# UPDATE_TOKEN, when set, is a user or GitHub App token used to merge main
+# into a behind pull request. That push is not made by GITHUB_TOKEN, so the
+# repository's pull_request workflows run and their checks count.
 
 set -euo pipefail
 
@@ -51,25 +41,42 @@ enable_auto_merge() {
   return 1
 }
 
-# Dependabot checks for changes, and rebases, when its pull request is reopened.
-# Closing and reopening does not add a commit, so Dependabot keeps ownership.
-ask_dependabot_to_rebase() {
+# Merge main into a behind pull request using UPDATE_TOKEN.
+# Returns 0 when the branch is current, the token is unset, or the update was accepted.
+update_if_behind() {
   local number="$1"
   local sha="$2"
-  local marker="dependabot-auto-merge: rebase head ${sha}"
+  local status="$3"
+  local behind output
 
-  if gh api "repos/${REPO}/issues/${number}/comments" --paginate --jq '.[].body' | grep -F "$marker" >/dev/null; then
-    echo "#$number already asked Dependabot to rebase head ${sha}"
+  if [ "$status" = "DIRTY" ]; then
+    echo "#$number conflicts with main; leaving it for Dependabot"
     return 0
   fi
 
-  echo "#$number is behind main; reopening so Dependabot rebases"
-  gh pr close "$number" --repo "$REPO" --comment "Closing for a moment so Dependabot rebases onto main. ${marker}"
-  gh pr reopen "$number" --repo "$REPO" --comment "Reopened for a Dependabot rebase. ${marker}"
+  behind=$(gh api --jq '.behind_by' "repos/${REPO}/compare/main...${sha}")
+  if [ "$behind" -eq 0 ]; then
+    echo "#$number is current with main"
+    return 0
+  fi
+
+  if [ -z "${UPDATE_TOKEN:-}" ]; then
+    echo "#$number is ${behind} commit(s) behind main. Not updating with GITHUB_TOKEN; set the DEPENDABOT_UPDATE_TOKEN secret so pull_request CI can run."
+    return 0
+  fi
+
+  echo "#$number is ${behind} commit(s) behind main; merging main with DEPENDABOT_UPDATE_TOKEN"
+  if output=$(GH_TOKEN="$UPDATE_TOKEN" gh pr update-branch "$number" --repo "$REPO" 2>&1); then
+    printf '%s\n' "$output"
+    return 0
+  fi
+  printf '%s\n' "$output" >&2
+  echo "Could not update #$number"
+  return 0
 }
 
 refresh_open_pull_requests() {
-  local failed=0 found=0 number sha draft status behind
+  local failed=0 found=0 number sha draft status
 
   while IFS=' ' read -r number sha draft status; do
     [ -z "${number:-}" ] && continue
@@ -78,20 +85,7 @@ refresh_open_pull_requests() {
       echo "Skipping draft #$number"
       continue
     fi
-
-    behind=$(gh api --jq '.behind_by' "repos/${REPO}/compare/main...${sha}")
-    if [ "$status" = "DIRTY" ]; then
-      echo "#$number conflicts with main; Dependabot rebases conflicted pull requests itself"
-    elif [ "$behind" -gt 0 ]; then
-      ask_dependabot_to_rebase "$number" "$sha" || failed=1
-    else
-      echo "#$number is current with main"
-    fi
-
-    if [ "$status" = "DIRTY" ]; then
-      enable_auto_merge "$number" || echo "Auto-merge stays off for conflicting #$number until Dependabot rebases"
-      continue
-    fi
+    update_if_behind "$number" "$sha" "$status"
     enable_auto_merge "$number" || failed=1
   done < <(
     gh pr list \
@@ -112,21 +106,11 @@ refresh_open_pull_requests() {
 
 mode=${1:-}
 case "$mode" in
-  enable)
-    number=${2:-}
-    case "$number" in
-      ''|*[!0-9]*)
-        echo "enable requires a pull request number" >&2
-        exit 1
-        ;;
-    esac
-    enable_auto_merge "$number"
-    ;;
   refresh)
     refresh_open_pull_requests
     ;;
   *)
-    echo "usage: $0 enable PR_NUMBER | refresh" >&2
+    echo "usage: $0 refresh" >&2
     exit 1
     ;;
 esac
