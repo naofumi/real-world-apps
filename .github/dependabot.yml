@@ -4,39 +4,89 @@ updates:
     directory: "/apps/rails-erb"
     schedule:
       interval: weekly
+    groups:
+      bundler:
+        applies-to: version-updates
+        patterns:
+          - "*"
   - package-ecosystem: "docker"
     directory: "/apps/rails-erb"
     schedule:
       interval: weekly
+    groups:
+      docker:
+        applies-to: version-updates
+        patterns:
+          - "*"
   - package-ecosystem: "gomod"
     directory: "/apps/go-htmx"
     schedule:
       interval: weekly
+    groups:
+      gomod:
+        applies-to: version-updates
+        patterns:
+          - "*"
   - package-ecosystem: "npm"
     directory: "/apps/go-htmx"
     schedule:
       interval: weekly
+    groups:
+      npm:
+        applies-to: version-updates
+        patterns:
+          - "*"
   - package-ecosystem: "composer"
     directory: "/apps/laravel-inertia"
     schedule:
       interval: weekly
+    groups:
+      composer:
+        applies-to: version-updates
+        patterns:
+          - "*"
   - package-ecosystem: "npm"
     directory: "/apps/laravel-inertia"
     schedule:
       interval: weekly
+    groups:
+      npm:
+        applies-to: version-updates
+        patterns:
+          - "*"
   - package-ecosystem: "composer"
     directory: "/apps/php"
     schedule:
       interval: weekly
+    groups:
+      composer:
+        applies-to: version-updates
+        patterns:
+          - "*"
   - package-ecosystem: "npm"
     directory: "/apps/php"
     schedule:
       interval: weekly
+    groups:
+      npm:
+        applies-to: version-updates
+        patterns:
+          - "*"
   - package-ecosystem: "npm"
     directory: "/apps/react-hono"
     schedule:
       interval: weekly
+    groups:
+      npm:
+        applies-to: version-updates
+        patterns:
+          - "*"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: weekly
+    groups:
+      github-actions:
+        applies-to: version-updates
+        patterns:
+          - "*"

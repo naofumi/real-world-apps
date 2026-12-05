@@ -8,7 +8,10 @@ name: Dependabot auto-merge
 #
 # When several Dependabot pull requests are open, merging one moves main and
 # leaves the others behind. The push job merges main into those that are still
-# open so their checks run on the new base, then re-arms auto-merge.
+# open. That push is made with GITHUB_TOKEN, which does not start the
+# pull_request workflows, so the job then dispatches Rails, polyglot, and
+# go-htmx CI on the updated branch. Those runs attach the required checks to
+# the new head. Auto-merge is armed after that dispatch.
 
 on:
   pull_request_target:
@@ -16,6 +19,7 @@ on:
     types: [opened, reopened, synchronize, ready_for_review]
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -41,8 +45,12 @@ jobs:
         run: .github/scripts/dependabot-auto-merge.sh enable "${{ github.event.pull_request.number }}"
 
   update-dependabot-prs:
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
     concurrency:
       group: dependabot-auto-merge-refresh
       cancel-in-progress: false
