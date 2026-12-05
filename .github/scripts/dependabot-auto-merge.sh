@@ -26,6 +26,14 @@ enable_auto_merge() {
   fi
   printf '%s\n' "$output" >&2
 
+  # GitHub refuses to schedule auto-merge when the pull request is already
+  # mergeable. Merge it now instead of treating that as a failure.
+  if printf '%s\n' "$output" | grep -Eqi 'in clean status|already mergeable'; then
+    echo "#$number is already mergeable; merging now"
+    gh pr merge "$number" --repo "$REPO" --merge
+    return $?
+  fi
+
   method=$(gh pr view "$number" --repo "$REPO" --json autoMergeRequest --jq '.autoMergeRequest.mergeMethod // ""')
   if [ "$method" = "MERGE" ]; then
     echo "Auto-merge already enabled for #$number"
