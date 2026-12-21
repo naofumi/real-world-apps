@@ -18,7 +18,7 @@
     "typecheck": "tsc --noEmit && npm run typecheck --workspaces --if-present"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.2",
+    "@playwright/test": "^1.66.0",
     "concurrently": "^10.1.0",
     "typescript": "^7.0.2"
   },
